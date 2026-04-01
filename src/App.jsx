@@ -1,5 +1,5 @@
 /* eslint-disable */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 const P = {
   cream:"#FAF6F1", blush:"#E8C4B8", rose:"#C4796A", mauve:"#8B5E6B",
@@ -101,6 +101,29 @@ export default function App(){
   const[signPrompt,setSignPrompt]=useState(SIGNS_PROMPTS[0]);
   const[streakData,setStreak]=useState({streak:0});
   const[manifestHistory,setManifestHistory]=useState([]);
+  const[insight,setInsight]=useState(()=>ls.get("fi_"+weekKey(),()=>null));
+  const[insightLoading,setInsightLoading]=useState(false);
+  const[insightError,setInsightError]=useState(null);
+  const[currentDay,setCurrentDay]=useState(todayKey);
+
+  // Day-change detector — runs every 60 seconds
+  useEffect(()=>{
+    const check=()=>{
+      const today=todayKey();
+      if(today!==currentDay){
+        setCurrentDay(today);
+        _setD(ls.get("fd_"+today,defDaily));
+        _setV(ls.get("fv_"+today,defVibe));
+        _setM(ls.get("fm_"+today,defManifest));
+        setInsight(ls.get("fi_"+weekKey(),()=>null));
+      }
+    };
+    const timer=setInterval(check,60000);
+    // Also check immediately on visibility change (app foregrounded)
+    const onVisible=()=>{ if(document.visibilityState==="visible") check(); };
+    document.addEventListener("visibilitychange",onVisible);
+    return()=>{ clearInterval(timer); document.removeEventListener("visibilitychange",onVisible); };
+  },[currentDay]);
 
   const setDaily=v=>{_setD(v);ls.set("fd_"+todayKey(),v);};
   const setWeekly=v=>{_setW(v);ls.set("fw_"+weekKey(),v);};
@@ -142,6 +165,85 @@ export default function App(){
   const bestEver=()=>Math.max(...Object.values(goals.months||{}).map(m=>(m.products||0)+(m.retainers||0)),0);
 
   const addRev=id=>{const val=parseFloat(rpInput[id]);if(isNaN(val)||val<=0)return;const m=monthKey(),ex=goals.months[m]||{products:0,retainers:0};setGoals({...goals,months:{...goals.months,[m]:{...ex,[id]:(ex[id]||0)+val}}});setRpInput({...rpInput,[id]:""});setFlash(f=>({...f,rev:true}));setTimeout(()=>setFlash(f=>({...f,rev:false})),2500);};
+  const generateInsight = async () => {
+    setInsightLoading(true);
+    setInsightError(null);
+    try {
+      // Gather this week's data
+      const weekDays = [];
+      for(let i=6;i>=0;i--){
+        const d=new Date(); d.setDate(d.getDate()-i);
+        const key=d.toISOString().split("T")[0];
+        const dayData=ls.get("fd_"+key,()=>null);
+        const vibeData=ls.get("fv_"+key,()=>null);
+        const manifestData=ls.get("fm_"+key,()=>null);
+        if(dayData||vibeData||manifestData) weekDays.push({date:key,day:d.toLocaleDateString("en-US",{weekday:"long"}),daily:dayData,vibe:vibeData,manifest:manifestData});
+      }
+      const weeklyReview = ls.get("fw_"+weekKey(),()=>null);
+
+      const prompt = `You are a wise, warm, strategic spiritual mentor — a blend of loving friend, business coach, and soulful guide. You are giving Larissa her weekly insight based on her personal practice data.
+
+Here is Larissa's data from this week:
+
+DAILY ENTRIES:
+${weekDays.map(d=>`
+${d.day} (${d.date}):
+- Morning reflection: ${d.daily?.reflections?.morning||"not logged"}
+- Evening reflection: ${d.daily?.reflections?.evening||"not logged"}  
+- Inner dialogue patterns: ${(d.daily?.innerDialogue||[]).join(", ")||"none logged"}
+- Rest practices: ${(d.daily?.restPractices||[]).join(", ")||"none logged"}
+- Revenue actions: ${(d.daily?.revenueActions||[]).join(", ")||"none logged"}
+- Softness score: ${d.daily?.softnessScore||"not rated"}/5
+- Gratitude: ${d.daily?.gratitude||"not logged"}
+- Affirmation: ${d.daily?.affirmation||"not logged"}
+- Vibe/frequency score: ${d.vibe?.freqScore||"not logged"}/10
+- Visualization: ${d.vibe?.visualization||"not logged"}
+- Gratitude (level 3 - becoming): ${d.vibe?.gratitude?.[2]||"not logged"}
+- Manifestation scripting: ${d.manifest?.script||"not logged"}
+- Signs logged: ${(d.manifest?.signs||[]).map(s=>s.text).join(", ")||"none"}
+- Desire statements: ${(d.manifest?.desires||[]).filter(x=>x.text).map(x=>x.prefix+" "+x.text).join("; ")||"none logged"}
+- Letting go (choosing): ${d.manifest?.release?.trust||"not logged"}
+`).join("")}
+
+WEEKLY REFLECTION:
+- Biggest win: ${weeklyReview?.reflections?.win||"not logged"}
+- Energy: ${weeklyReview?.reflections?.energy||"not logged"}
+- Money relationship: ${weeklyReview?.reflections?.money||"not logged"}
+- Where she was soft: ${weeklyReview?.reflections?.soft||"not logged"}
+- Where she was hard on herself: ${weeklyReview?.reflections?.hard||"not logged"}
+- Intention for next week: ${weeklyReview?.reflections?.next||"not logged"}
+
+REVENUE THIS MONTH: ${fmtCur(mTotal())} of $30,000 goal (${mPct()}%)
+
+Please write Larissa a deeply personal, insightful weekly reading. Structure it as follows:
+
+1. **This Week's Energy** (2-3 sentences) — reflect on the overall frequency and emotional tone of her week based on her actual entries
+2. **What the Data Is Telling You** (3-4 sentences) — connect her vibe scores to her revenue actions, notice patterns between her inner dialogue and her softness scores, be specific and honest
+3. **Your Manifestation Field** (2-3 sentences) — reflect on her scripting, signs, desire statements and what they reveal about where she is in her manifesting
+4. **The Pattern Worth Noticing** (2-3 sentences) — name one specific pattern — positive or something to gently look at — that showed up across the week
+5. **Your Invitation for Next Week** (2-3 sentences) — one soul-level invitation, not a to-do list, that would most support her growth
+
+Speak directly to Larissa as "you". Be warm, wise, honest and poetic. Reference her actual words where possible. Do not be generic. This should feel like it was written specifically for her.`;
+
+      const response = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 1000,
+          messages: [{role:"user",content:prompt}]
+        })
+      });
+      const data = await response.json();
+      const text = data.content?.[0]?.text || "Unable to generate insight.";
+      const insightData = {text, generatedAt: new Date().toISOString(), weekKey: weekKey()};
+      setInsight(insightData);
+      ls.set("fi_"+weekKey(), insightData);
+    } catch(err) {
+      setInsightError("Something went wrong generating your insight. Try again. 🌸");
+    }
+    setInsightLoading(false);
+  };
 
   const dayPct=(()=>{let s=0;if(daily.reflections?.morning)s++;if(daily.reflections?.evening)s++;if((daily.innerDialogue||[]).length>0)s++;if(daily.softnessScore)s++;if(daily.gratitude)s++;if((daily.revenueActions||[]).length>0)s++;return Math.round((s/6)*100);})();
   const vibePct=(()=>{let s=0;if(vibe.freqScore)s++;if((vibe.gratitude||[]).filter(Boolean).length===3)s++;if(vibe.visualization)s++;if(vibe.clearing?.choosing)s++;if((vibe.playlistPlayed||[]).length>0)s++;return Math.round((s/5)*100);})();
@@ -273,7 +375,7 @@ export default function App(){
 
         {/* ── Tabs ── */}
         <div style={st.tabs}>
-          {[["today","Today"],["vibe","✨ Vibe"],["manifest","🌙 Manifest"],["goals","$30K"],["weekly","Week"],["history","Journey"]].map(([id,lbl])=>(
+          {[["today","Today"],["vibe","✨ Vibe"],["manifest","🌙 Manifest"],["goals","$30K"],["weekly","Week"],["insight","🔮 Insight"],["history","Journey"]].map(([id,lbl])=>(
             <button key={id} style={st.tab(tab===id)} onClick={()=>setTab(id)}>{lbl}</button>
           ))}
         </div>
@@ -518,6 +620,119 @@ export default function App(){
             <div style={{textAlign:"center",padding:"5px 0 11px"}}><div style={{...st.bigNum,fontSize:"28px"}}>{fmtCur(mTotal())}</div><div style={st.goalMeta}>{mPct()}% of monthly goal</div><div style={st.gbar}><div style={st.gfill(mPct())}/></div></div>
           </div>
           <button style={st.saveBtn(flash.week,P.gold,P.rose)} onClick={()=>{ls.set("fw_"+weekKey(),weekly);setFlash(f=>({...f,week:true}));setTimeout(()=>setFlash(f=>({...f,week:false})),3000);}}>{flash.week?"✓ Week reviewed":"Save Weekly Review"}</button>
+        </>}
+
+        {/* ────────── WEEKLY AI INSIGHT ────────── */}
+        {tab==="insight"&&<>
+          <div style={{...st.mCard,background:`linear-gradient(160deg,#1A0F2E,#2D1B4E,#1a0f2e)`}}>
+            <div style={{position:"absolute",top:"14px",right:"18px",fontSize:"20px",opacity:.3}} className="star">🔮</div>
+            <div style={{position:"absolute",bottom:"20px",left:"20px",fontSize:"12px",opacity:.2}} className="star">✦</div>
+            <div style={st.mtitle}>Weekly AI Insight</div>
+            <div style={st.msub}>A personal reading based on your week's practice, reflections & energy</div>
+
+            {/* Week summary stats */}
+            {(()=>{
+              const days=[];
+              for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const key=d.toISOString().split("T")[0];const dd=ls.get("fd_"+key,()=>null);const vd=ls.get("fv_"+key,()=>null);if(dd||vd)days.push({dd,vd});}
+              const daysLogged=days.length;
+              const avgVibe=days.filter(d=>d.vd?.freqScore).length>0?Math.round(days.filter(d=>d.vd?.freqScore).reduce((a,d)=>a+(d.vd?.freqScore||0),0)/days.filter(d=>d.vd?.freqScore).length*10)/10:null;
+              const revDays=days.filter(d=>(d.dd?.revenueActions||[]).length>0).length;
+              const avgSoft=days.filter(d=>d.dd?.softnessScore).length>0?Math.round(days.filter(d=>d.dd?.softnessScore).reduce((a,d)=>a+(d.dd?.softnessScore||0),0)/days.filter(d=>d.dd?.softnessScore).length*10)/10:null;
+              return(
+                <div style={{display:"flex",gap:"10px",flexWrap:"wrap",marginBottom:"20px"}}>
+                  {[
+                    {label:"Days logged",val:daysLogged+"/7",icon:"📅"},
+                    {label:"Avg frequency",val:avgVibe?avgVibe+"/10":"—",icon:"✨"},
+                    {label:"Revenue action days",val:revDays+"/7",icon:"💰"},
+                    {label:"Avg softness",val:avgSoft?avgSoft+"/5":"—",icon:"🌸"},
+                  ].map(s=>(
+                    <div key={s.label} style={{flex:1,minWidth:"100px",background:"#ffffff0d",borderRadius:"12px",padding:"12px",border:`1px solid ${P.violet}33`,textAlign:"center"}}>
+                      <div style={{fontSize:"18px",marginBottom:"4px"}}>{s.icon}</div>
+                      <div style={{fontFamily:F.display,fontSize:"20px",color:P.starlight,lineHeight:1}}>{s.val}</div>
+                      <div style={{fontFamily:F.label,fontSize:"9px",color:`${P.starlight}66`,textTransform:"uppercase",letterSpacing:"0.07em",marginTop:"3px"}}>{s.label}</div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+
+            {/* Generate button */}
+            {!insight&&!insightLoading&&(
+              <div style={{textAlign:"center",padding:"10px 0 6px"}}>
+                <p style={{fontFamily:F.body,fontStyle:"italic",fontSize:"15px",color:`${P.starlight}88`,marginBottom:"16px",lineHeight:1.6}}>
+                  "Ready to hear what your week is really telling you? Your reflections, your frequency, your signs — read together."
+                </p>
+                <button style={{...st.saveBtn(false,P.violet,P.indigo),maxWidth:"320px",margin:"0 auto"}} onClick={generateInsight}>
+                  ✨ Generate My Weekly Insight
+                </button>
+              </div>
+            )}
+
+            {/* Loading state */}
+            {insightLoading&&(
+              <div style={{textAlign:"center",padding:"30px 0"}}>
+                <div style={{fontSize:"32px",marginBottom:"12px"}} className="star">🔮</div>
+                <div style={{fontFamily:F.body,fontStyle:"italic",fontSize:"16px",color:`${P.starlight}88`,lineHeight:1.7}}>
+                  Reading your week...<br/>
+                  <span style={{fontSize:"13px",color:`${P.starlight}55`}}>This takes about 15 seconds</span>
+                </div>
+              </div>
+            )}
+
+            {/* Error */}
+            {insightError&&<div style={{fontFamily:F.label,fontSize:"12px",color:P.rose,textAlign:"center",padding:"10px"}}>{insightError}</div>}
+
+            {/* Insight result */}
+            {insight&&!insightLoading&&(
+              <div>
+                <div style={{fontFamily:F.label,fontSize:"10px",color:`${P.violet}88`,textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"16px",textAlign:"center"}}>
+                  Week of {new Date(weekKey()+"T12:00:00").toLocaleDateString("en-US",{month:"long",day:"numeric"})}
+                </div>
+                <div style={{fontFamily:F.body,fontSize:"15px",color:P.starlight,lineHeight:1.85,whiteSpace:"pre-wrap"}}>
+                  {insight.text}
+                </div>
+                <hr style={st.mdiv}/>
+                <div style={{display:"flex",gap:"10px",justifyContent:"center",flexWrap:"wrap",marginTop:"8px"}}>
+                  <button style={{padding:"10px 20px",borderRadius:"30px",border:`1.5px solid ${P.violet}55`,background:"transparent",color:P.violet,fontFamily:F.label,fontSize:"12px",cursor:"pointer",fontWeight:600}} onClick={()=>{setInsight(null);ls.set("fi_"+weekKey(),null);}}>
+                    ↺ Regenerate
+                  </button>
+                  <button style={{padding:"10px 20px",borderRadius:"30px",border:"none",background:P.violet,color:"#fff",fontFamily:F.label,fontSize:"12px",cursor:"pointer",fontWeight:600}}
+                    onClick={()=>{
+                      const text = `MY WEEKLY INSIGHT\nWeek of ${new Date(weekKey()+"T12:00:00").toLocaleDateString("en-US",{month:"long",day:"numeric",year:"numeric"})}\n\n${insight.text}`;
+                      const blob = new Blob([text],{type:"text/plain"});
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href=url; a.download="weekly-insight.txt"; a.click();
+                    }}>
+                    ↓ Save Insight
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Past insights */}
+          {(()=>{
+            const pastKeys=Object.keys(localStorage).filter(k=>k.startsWith("fi_")&&k!=="fi_"+weekKey());
+            const past=pastKeys.map(k=>({wk:k.replace("fi_",""),...JSON.parse(localStorage.getItem(k))})).filter(x=>x.text).sort((a,b)=>b.wk.localeCompare(a.wk)).slice(0,4);
+            if(!past.length) return null;
+            return(
+              <div style={st.mCard}>
+                <div style={st.mtitle}>Past Insights</div>
+                <div style={st.msub}>Your journey of self-awareness, week by week</div>
+                {past.map(p=>(
+                  <div key={p.wk} style={st.manifestLogItem}>
+                    <div style={{fontFamily:F.label,fontSize:"10px",color:`${P.violet}88`,marginBottom:"8px",textTransform:"uppercase",letterSpacing:"0.07em"}}>
+                      Week of {new Date(p.wk+"T12:00:00").toLocaleDateString("en-US",{month:"long",day:"numeric"})}
+                    </div>
+                    <div style={{fontFamily:F.body,fontSize:"13px",color:P.starlight,lineHeight:1.7,opacity:.8}}>
+                      {p.text?.slice(0,300)}...
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </>}
 
         {/* ────────── JOURNEY ────────── */}
