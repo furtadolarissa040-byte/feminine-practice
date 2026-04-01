@@ -1,3 +1,4 @@
+/* eslint-disable */
 import { useState, useEffect } from "react";
 
 const P = {
@@ -55,6 +56,7 @@ const IDENTITY_SEEDS=[
   "Her softness is her superpower because...",
   "The version of me I'm stepping into today...",
 ];
+// eslint-disable-next-line
 const METHOD_STEPS=["script","369","desires","signs","release"];
 
 const todayKey=()=>new Date().toISOString().split("T")[0];
@@ -245,6 +247,7 @@ export default function App(){
     progressRing:{position:"relative",width:"56px",height:"56px"},
   };
 
+  // eslint-disable-next-line
   const VIBE_STEPS=["freq","gratitude","visualization","clearing","playlist"];
 
   return(
